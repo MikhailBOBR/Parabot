@@ -335,3 +335,31 @@ def test_legacy_summary_migration_preserves_week_settings_and_schedule(tmp_path)
     assert db.occurrences(-100, date(2026, 10, 5))[0]["name"] == "Математика"
     assert db.reserve_summary(-100, date(2026, 10, 2))
     db.close()
+
+
+def test_legacy_lesson_link_migration_preserves_schedule_and_moves(tmp_path):
+    path = tmp_path / "legacy-links.db"
+    db = setup(path)
+    db.add_lessons(-100, parse_lines("Пн | 09:00-10:30 | Математика | 304"))
+    lesson_id = db.lessons(-100)[0]["id"]
+    source, target = date(2026, 10, 5), date(2026, 10, 6)
+    db.move_occurrence(-100, lesson_id, source, target, "11:00", "12:30")
+    db.write("ALTER TABLE lessons DROP COLUMN link_url")
+    db.write("ALTER TABLE lessons DROP COLUMN link_enabled")
+    db.close()
+
+    db = Store(path)
+    moved = db.occurrences(-100, target)[0]
+    assert moved["id"] == lesson_id and moved["start"] == "11:00"
+    assert moved["room"] == "304" and moved["link_url"] == "" and not moved["link_enabled"]
+    url = "https://meet.example.org/lecture"
+    db.set_lesson_link(-100, lesson_id, url)
+    db.set_lesson_link_enabled(-100, lesson_id, True)
+    db.update_lesson(-100, lesson_id, parse_lines("Пн | 09:00-10:30 | Математика | 305")[0])
+    db.close()
+
+    db = Store(path)
+    moved = db.occurrences(-100, target)[0]
+    assert moved["link_url"] == url and moved["link_enabled"]
+    assert db.lesson(-100, lesson_id)["room"] == "305"
+    db.close()

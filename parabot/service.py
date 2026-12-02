@@ -6,6 +6,7 @@ from datetime import date, datetime, timedelta, timezone
 from html import escape
 from zoneinfo import ZoneInfo
 
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.constants import ParseMode
 from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter, TelegramError
 
@@ -24,12 +25,12 @@ class Notifications:
         self.panel_locked = {}
         self.backoff = {}
 
-    async def send_chunks(self, group, chunks):
+    async def send_chunks(self, group, chunks, *, keyboard=None):
         sent = 0
         for index, text in enumerate(chunks):
             if index:
                 await asyncio.sleep(3.1)
-            await self.bot.send_message(
+            params = dict(
                 chat_id=group["chat_id"],
                 message_thread_id=group["thread_id"],
                 text=text,
@@ -37,6 +38,19 @@ class Notifications:
                 disable_web_page_preview=True,
                 disable_notification=False,
             )
+            if index == 0 and keyboard is not None:
+                params["reply_markup"] = keyboard
+            try:
+                await self.bot.send_message(**params)
+            except BadRequest as exc:
+                error = str(exc).lower()
+                if "reply_markup" not in params or not (
+                    "button_url_invalid" in error or "button url" in error
+                ):
+                    raise
+                log.warning("Telegram отклонил ссылку для группы %s", group["chat_id"])
+                del params["reply_markup"]
+                await self.bot.send_message(**params)
             sent += 1
         return sent
 
@@ -191,8 +205,13 @@ class Notifications:
                         if lesson["room"]:
                             header += f"\n📍 {escape(lesson['room'])}"
                         chunks = notification_chunks(header, members, "Успеваем собраться ☕")
+                        keyboard = None
+                        if lesson["link_enabled"] and lesson["link_url"]:
+                            keyboard = InlineKeyboardMarkup(
+                                [[InlineKeyboardButton("Подключиться к паре", url=lesson["link_url"])]]
+                            )
                         try:
-                            await self.send_chunks(fresh, chunks)
+                            await self.send_chunks(fresh, chunks, keyboard=keyboard)
                         except RetryAfter as exc:
                             wait = exc.retry_after
                             seconds = wait.total_seconds() if hasattr(wait, "total_seconds") else wait

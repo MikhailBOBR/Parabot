@@ -37,6 +37,7 @@ class Store:
           day INTEGER NOT NULL, start TEXT NOT NULL, end TEXT NOT NULL,
           name TEXT NOT NULL, room TEXT NOT NULL DEFAULT '',
           week TEXT NOT NULL DEFAULT 'every', on_date TEXT NOT NULL DEFAULT '',
+          link_url TEXT NOT NULL DEFAULT '', link_enabled INTEGER NOT NULL DEFAULT 0,
           UNIQUE(chat_id,day,start,end,name,room,week,on_date));
         CREATE TABLE IF NOT EXISTS skipped_dates (
           chat_id INTEGER NOT NULL REFERENCES groups ON DELETE CASCADE,
@@ -62,6 +63,7 @@ class Store:
         """)
         # Existing installations retain their ISO calendar until an admin sets an academic week.
         columns = {item["name"] for item in self.rows("PRAGMA table_info(groups)")}
+        lesson_columns = {item["name"] for item in self.rows("PRAGMA table_info(lessons)")}
         with self.conn:
             if "week_anchor" not in columns:
                 self.conn.execute("ALTER TABLE groups ADD COLUMN week_anchor TEXT NOT NULL DEFAULT ''")
@@ -73,6 +75,10 @@ class Store:
                 self.conn.execute("ALTER TABLE groups ADD COLUMN tomorrow_enabled INTEGER NOT NULL DEFAULT 0")
             if "tomorrow_time" not in columns:
                 self.conn.execute("ALTER TABLE groups ADD COLUMN tomorrow_time TEXT NOT NULL DEFAULT '23:30'")
+            if "link_url" not in lesson_columns:
+                self.conn.execute("ALTER TABLE lessons ADD COLUMN link_url TEXT NOT NULL DEFAULT ''")
+            if "link_enabled" not in lesson_columns:
+                self.conn.execute("ALTER TABLE lessons ADD COLUMN link_enabled INTEGER NOT NULL DEFAULT 0")
 
     def close(self):
         self.conn.close()
@@ -207,6 +213,19 @@ class Store:
 
     def lesson(self, chat_id, lesson_id):
         return self.row("SELECT * FROM lessons WHERE chat_id=? AND id=?", (chat_id, lesson_id))
+
+    def set_lesson_link(self, chat_id, lesson_id, url):
+        cursor = self.write(
+            "UPDATE lessons SET link_url=? WHERE chat_id=? AND id=?", (url, chat_id, lesson_id)
+        )
+        if not cursor.rowcount:
+            raise ValueError("Пара уже удалена. Откройте расписание заново.")
+
+    def set_lesson_link_enabled(self, chat_id, lesson_id, enabled):
+        self.write(
+            "UPDATE lessons SET link_enabled=? WHERE chat_id=? AND id=? AND link_url<>''",
+            (int(enabled), chat_id, lesson_id),
+        )
 
     def update_lesson(self, chat_id, lesson_id, lesson):
         values = asdict(lesson)

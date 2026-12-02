@@ -260,6 +260,63 @@ def button_data(api, label, method="editMessageText"):
     )
 
 
+def test_lesson_link_is_configured_by_owner_and_shown_only_when_enabled(tmp_path):
+    async def scenario():
+        app, api, db, now = await dated_app(tmp_path)
+        db.setup_group(-200, "Другая группа", None, "Europe/Moscow")
+        lesson, other = db.lessons(-100)
+        url = "https://meet.example.org/lecture?code=123&guest=1"
+
+        async def process(data):
+            await app.process_update(Update.de_json(data, app.bot))
+
+        await process(callback(1, "group:-100"))
+        await process(callback(1, button_data(api, "Ссылки на пары")))
+        await process(callback(1, button_data(api, "Матан")))
+        assert "Ссылка не задана." in api.last("editMessageText")["text"]
+        await process(callback(1, button_data(api, "Добавить ссылку")))
+        await process(message(1, "https:///lecture"))
+        assert "Не сохранил" in api.last("sendMessage")["text"]
+        await process(message(1, url))
+        assert db.lesson(-100, lesson["id"])["link_enabled"] == 0
+        assert db.lesson(-100, lesson["id"])["link_url"] == url
+        enable = button_data(api, "Показывать кнопку", "sendMessage")
+
+        await process(callback(1, "group:-200"))
+        await process(callback(2, enable, chat_id=2))
+        assert "владельцу" in api.last("answerCallbackQuery")["text"]
+        assert db.lesson(-100, lesson["id"])["link_enabled"] == 0
+        await process(callback(1, enable))
+        hide = button_data(api, "Скрыть кнопку")
+        assert db.lesson(-100, other["id"])["link_url"] == ""
+
+        now[0] += timedelta(seconds=1)
+        await app.bot_data["service"].tick()
+        sent = api.last("sendMessage")
+        assert sent["chat_id"] == -100 and sent["message_thread_id"] == 42
+        assert "Матан" in sent["text"] and "tg://user?id=2" in sent["text"]
+        assert sent["reply_markup"]["inline_keyboard"] == [[{"text": "Подключиться к паре", "url": url}]]
+
+        await process(callback(1, hide))
+        assert db.lesson(-100, lesson["id"])["link_url"] == url
+        now[0] += timedelta(days=7)
+        await app.bot_data["service"].tick()
+        sent = api.last("sendMessage")
+        assert sent["chat_id"] == -100 and "Матан" in sent["text"] and "reply_markup" not in sent
+
+        await process(callback(1, button_data(api, "Изменить ссылку")))
+        replacement = "https://meet.example.org/next-lecture"
+        await process(message(1, replacement))
+        await process(callback(1, button_data(api, "Показывать кнопку", "sendMessage")))
+        now[0] += timedelta(days=7)
+        await app.bot_data["service"].tick()
+        assert api.last("sendMessage")["reply_markup"]["inline_keyboard"][0][0]["url"] == replacement
+        await app.shutdown()
+        db.close()
+
+    asyncio.run(scenario())
+
+
 def test_cancel_class_five_minutes_before_start_and_restore_via_buttons(tmp_path):
     async def scenario():
         app, api, db, now = await dated_app(tmp_path)

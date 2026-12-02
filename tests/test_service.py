@@ -46,6 +46,24 @@ def test_auto_reminder_correct_topic_mentions_and_no_duplicate():
     asyncio.run(scenario())
 
 
+def test_rejected_lesson_button_does_not_prevent_reminder_delivery():
+    async def scenario():
+        db, bot, _, service = fixture()
+        lesson_id = db.lessons(-100)[0]["id"]
+        db.set_lesson_link(-100, lesson_id, "https://meet.example.org/lecture")
+        db.set_lesson_link_enabled(-100, lesson_id, True)
+        bot.send_message.side_effect = [BadRequest("BUTTON_URL_INVALID"), None]
+        await service.tick()
+        await service.tick()
+        first, retry = bot.send_message.await_args_list
+        assert "reply_markup" in first.kwargs and "reply_markup" not in retry.kwargs
+        assert first.kwargs["text"] == retry.kwargs["text"]
+        assert db.row("SELECT state FROM deliveries")["state"] == "sent"
+        db.close()
+
+    asyncio.run(scenario())
+
+
 def test_20_simultaneous_clicks_only_send_once_then_unlock():
     async def scenario():
         db, bot, now, service = fixture()

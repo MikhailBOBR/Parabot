@@ -1,8 +1,10 @@
 """Personal administrator screens for dated exceptions and recurring edits."""
 
+import re
 import secrets
 from datetime import date, datetime, time, timedelta
 from html import escape
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from telegram import InlineKeyboardButton as Button
@@ -27,6 +29,11 @@ SCHEDULE_ACTIONS = {
     "editask",
     "editsave",
     "editdiscard",
+    "linklist",
+    "link",
+    "linkinput",
+    "linkon",
+    "linkoff",
 }
 
 
@@ -36,6 +43,23 @@ def stamp(day):
 
 def unstamp(value):
     return datetime.strptime(value, "%Y%m%d").date()
+
+
+def parse_lesson_link(text):
+    url = text.strip()
+    error = "Отправьте одну полную ссылку с https:// или http://, до 2048 символов."
+    if len(url) > 2048 or re.search(r"[\s\x00-\x1f\x7f\\]", url):
+        raise ValueError(error)
+    try:
+        parsed = urlsplit(url)
+        host, port = parsed.hostname, parsed.port
+    except ValueError as exc:
+        raise ValueError(error) from exc
+    if parsed.scheme not in ("https", "http") or not host or parsed.username is not None or port == 0:
+        raise ValueError(error)
+    if ":" not in host and ("." not in host.strip(".") or not re.fullmatch(r"[\w.-]+", host)):
+        raise ValueError(error)
+    return url
 
 
 class ScheduleAdmin:
@@ -150,31 +174,62 @@ class ScheduleAdmin:
             text += "\n\n" + escape(notice)
         await self.say(update, text, Keyboard(rows))
 
-    async def edit_list(self, update, context, page):
+    async def edit_list(self, update, context, page, *, links=False):
         items = self.store.lessons(self.current_group(context)["chat_id"])
         page = min(max(0, page), max(0, (len(items) - 1) // PAGE))
+        list_action = "linklist" if links else "editlist"
+        item_action = "link" if links else "editask"
         rows = [
             [
                 Button(
                     lesson_button_text(item),
-                    callback_data=f"admin:editask:{item['id']}",
+                    callback_data=f"admin:{item_action}:{item['id']}",
                 )
             ]
             for item in items[page * PAGE : (page + 1) * PAGE]
         ]
         nav = []
         if page:
-            nav.append(Button("←", callback_data=f"admin:editlist:{page - 1}"))
+            nav.append(Button("←", callback_data=f"admin:{list_action}:{page - 1}"))
         if (page + 1) * PAGE < len(items):
-            nav.append(Button("→", callback_data=f"admin:editlist:{page + 1}"))
+            nav.append(Button("→", callback_data=f"admin:{list_action}:{page + 1}"))
         if nav:
             rows.append(nav)
         rows.append([Button("← Меню", callback_data="admin:menu")])
-        await self.say(
-            update,
-            "✏️ Выберите запись постоянного расписания для изменения." if items else "Пока нет пар.",
-            Keyboard(rows),
+        prompt = (
+            "🔗 Выберите пару для настройки ссылки в напоминании."
+            if links
+            else "✏️ Выберите запись постоянного расписания для изменения."
         )
+        await self.say(update, prompt if items else "Пока нет пар.", Keyboard(rows))
+
+    async def lesson_link_menu(self, update, item, notice=None):
+        lesson_id = item["id"]
+        url = item["link_url"]
+        enabled = item["link_enabled"]
+        status = "показывается" if enabled else "скрыта"
+        text = (
+            "🔗 <b>Ссылка на пару</b>\n\n"
+            + lesson_label(item)
+            + f"\n\nКнопка «Подключиться к паре» <b>{status}</b> в напоминании."
+        )
+        text += f"\n\n<code>{escape(url)}</code>" if url else "\n\nСсылка не задана."
+        if notice:
+            text += "\n\n" + escape(notice)
+        rows = [
+            [
+                Button(
+                    "Изменить ссылку" if url else "Добавить ссылку",
+                    callback_data=f"admin:linkinput:{lesson_id}",
+                )
+            ]
+        ]
+        if url:
+            action = "linkoff" if enabled else "linkon"
+            label = "Скрыть кнопку" if enabled else "Показывать кнопку"
+            rows.append([Button(label, callback_data=f"admin:{action}:{lesson_id}")])
+        rows.append([Button("← К списку пар", callback_data="admin:linklist:0")])
+        await self.say(update, text, Keyboard(rows))
 
     async def schedule_action(self, update, context, data):
         action = data[1]
@@ -219,6 +274,24 @@ class ScheduleAdmin:
             return await self.day_menu(update, context, day, notice=notice)
         if action == "editlist":
             return await self.edit_list(update, context, int(data[2]))
+        if action == "linklist":
+            return await self.edit_list(update, context, int(data[2]), links=True)
+        if action in ("link", "linkinput", "linkon", "linkoff"):
+            item = self.store.lesson(chat_id, int(data[2]))
+            if not item:
+                return await self.edit_list(update, context, 0, links=True)
+            if action == "linkinput":
+                context.user_data["pending"] = (action, chat_id)
+                context.user_data["schedule_input"] = {"lesson_id": item["id"]}
+                return await self.say(
+                    update,
+                    "Отправьте ссылку на эту пару с https:// или http://.\n/cancel — отмена.",
+                    Keyboard([[Button("← Назад", callback_data=f"admin:link:{item['id']}")]]),
+                )
+            if action in ("linkon", "linkoff") and item["link_url"]:
+                self.store.set_lesson_link_enabled(chat_id, item["id"], action == "linkon")
+                item = self.store.lesson(chat_id, item["id"])
+            return await self.lesson_link_menu(update, item)
         if action == "editask":
             item = self.store.lesson(chat_id, int(data[2]))
             if not item:
@@ -349,6 +422,15 @@ class ScheduleAdmin:
         target = context.user_data.get("schedule_input")
         if not target:
             raise ValueError("Ввод устарел. Откройте пару заново.")
+        if action == "linkinput":
+            url = parse_lesson_link(text)
+            lesson_id = target["lesson_id"]
+            self.store.set_lesson_link(chat_id, lesson_id, url)
+            context.user_data.pop("pending", None)
+            context.user_data.pop("schedule_input", None)
+            return await self.lesson_link_menu(
+                update, self.store.lesson(chat_id, lesson_id), "✅ Ссылка сохранена."
+            )
         if action == "edit":
             lessons = parse_lines(text)
             if len(lessons) != 1:

@@ -373,6 +373,7 @@ class UI(ScheduleAdmin, WeekAdmin):
                     ],
                     [Button("📅 Отмены и переносы", callback_data="admin:days", style="primary")],
                     [Button("✏️ Изменить постоянное расписание", callback_data="admin:editlist:0")],
+                    [Button("🔗 Ссылки на пары", callback_data="admin:linklist:0")],
                     [Button("🌓 Чётная / нечётная неделя", callback_data="admin:weeks", style="primary")],
                     [Button("🌙 Расписание на завтра", callback_data="admin:tomorrow", style="primary")],
                     [
@@ -698,7 +699,7 @@ class UI(ScheduleAdmin, WeekAdmin):
         text = update.effective_message.text or ""
         notice = "✅ Настройка сохранена."
         try:
-            if action in ("daydate", "move", "edit"):
+            if action in ("daydate", "move", "edit", "linkinput"):
                 return await self.schedule_input(update, context, action, chat_id, text)
             if action == "tags":
                 tags = re.split(r"[\s,;]+", text.strip())
@@ -888,22 +889,14 @@ class UI(ScheduleAdmin, WeekAdmin):
 
 def build_app(settings: Settings, request=None):
     store = Store(settings.db_path)
-    builder = (
-        Application.builder()
-        .token(settings.token)
-        .concurrent_updates(False)
-        .connect_timeout(15)
-        .read_timeout(20)
-        .write_timeout(20)
-        .pool_timeout(15)
+    builder = Application.builder().token(settings.token).concurrent_updates(False)
+    if request is None:
         # getUpdates is a long poll, so its HTTP read timeout must exceed the
         # Bot API polling timeout passed to run_polling.
-        .get_updates_connect_timeout(15)
-        .get_updates_read_timeout(45)
-        .get_updates_write_timeout(20)
-        .get_updates_pool_timeout(15)
-    )
-    if request is not None:
+        builder.connect_timeout(15).read_timeout(20).write_timeout(20).pool_timeout(15)
+        builder.get_updates_connect_timeout(15).get_updates_read_timeout(45)
+        builder.get_updates_write_timeout(20).get_updates_pool_timeout(15)
+    else:
         builder.request(request).get_updates_request(request)
     app = builder.build()
     service = Notifications(store, app.bot)
